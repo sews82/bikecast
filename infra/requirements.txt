@@ -1,0 +1,5 @@
+# 학습에 쓴 버전과 반드시 맞출 것 (model/README.md 참고)
+scikit-learn==1.9.1
+pandas
+joblib
+# boto3는 Lambda Python 베이스 이미지에 포함되어 있음

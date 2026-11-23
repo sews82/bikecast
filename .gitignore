@@ -1,0 +1,19 @@
+# 비밀값
+.env
+
+# 데이터와 모델 파일 (S3에 보관)
+data/
+model/artifacts/*.joblib
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# OS / 편집기
+.DS_Store
+.vscode/
+.idea/
+.ipynb_checkpoints/
