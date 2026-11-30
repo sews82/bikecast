@@ -1,0 +1,14 @@
+{
+  "model_version": "rf-20261130-1f665e9112bb",
+  "dataset_version": "seoulbike-v1",
+  "sklearn_version": "1.2.1",
+  "sha256": "1f665e9112bb90925e911499c6dcbec796ee7bad0df101489a017c8ae29e4954",
+  "rows_train": 6772,
+  "rows_test": 1693,
+  "mae": 146.63,
+  "rmse": 245.68,
+  "baseline_mae": 410.41,
+  "training_job": "bikecast-train-2026-11-30-12-33-53-092",
+  "model_data": "s3://bikecast-525666469086-ap-northeast-2/models/bikecast-train-2026-11-30-12-33-53-092/output/model.tar.gz",
+  "billable_seconds": 119
+}

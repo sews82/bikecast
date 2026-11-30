@@ -4,13 +4,19 @@
     {
       "Sid": "ProjectBucket",
       "Effect": "Allow",
-      "Action": ["s3:GetObject", "s3:PutObject"],
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+      ],
       "Resource": "arn:aws:s3:::<BUCKET_NAME>/*"
     },
     {
       "Sid": "ListProjectBucket",
       "Effect": "Allow",
-      "Action": "s3:ListBucket",
+      "Action": [
+        "s3:ListBucket",
+        "s3:GetBucketLocation"
+      ],
       "Resource": "arn:aws:s3:::<BUCKET_NAME>"
     },
     {

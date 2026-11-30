@@ -21,4 +21,4 @@
 
 | model_version | 학습 작업 이름 | 모델 S3 URI | Git commit | MAE | 기준선 MAE |
 | --- | --- | --- | --- | --- | --- |
-| (학습 후 기록) | | | | | |
+| rf-20261130-1f665e9112bb | bikecast-train-2026-11-30-12-33-53-092 | s3://bikecast-525666469086-ap-northeast-2/models/bikecast-train-2026-11-30-12-33-53-092/output/model.tar.gz | 0fafc46 (학습 코드) | 146.63 | 410.41 |
