@@ -2,23 +2,23 @@
 
 | 파일 | 내용 |
 | --- | --- |
-| `train.py` | 학습, 평가(MAE·RMSE·기준선 MAE), 모델 저장, 버전 생성 |
-| `artifacts/model.joblib` | 학습된 모델 (Git에 올리지 않음, S3에 업로드) |
-| `artifacts/metrics.json` | 평가 결과와 버전 정보 (Git에 올림) |
+| `train.py` | 학습·평가·버전 생성 + SageMaker 추론 함수(`model_fn`, `input_fn`, `predict_fn`, `output_fn`) |
+| `metrics.json` | SageMaker 학습 결과(model_version, MAE 등). `sagemaker/train_and_deploy.py`가 생성 (Git에 올림) |
+| `artifacts/` | 로컬 실험 결과 (Git에 올리지 않음) |
+
+## 실행 환경
+
+- SageMaker 학습·추론: AWS 관리형 Scikit-learn 컨테이너 `1.2-1` (scikit-learn 1.2.1)
+- 같은 컨테이너에서 학습하고 추론하므로 scikit-learn 버전이 자동으로 일치합니다.
+- `train.py`는 컨테이너의 Python 3.8에서도 돌도록 작성했습니다.
 
 ## 모델 버전 규칙
 
 `model_version = rf-<학습일 YYYYMMDD>-<model.joblib sha256 앞 12자리>`
 
-- 같은 파일이면 해시가 같으므로, 응답의 model_version으로 어떤 파일이 쓰였는지 증명할 수 있습니다.
+- Endpoint 응답에 model_version이 함께 오므로, 어떤 모델 파일이 결과를 냈는지 요청 로그로 증명할 수 있습니다.
 - 데이터 버전: `seoulbike-v1` (S3 `data/v1/`)
-- 학습 코드 버전: 학습할 때의 Git commit을 아래 표에 기록합니다.
 
-| model_version | 데이터 | Git commit | MAE | 기준선 MAE | 비고 |
+| model_version | 학습 작업 이름 | 모델 S3 URI | Git commit | MAE | 기준선 MAE |
 | --- | --- | --- | --- | --- | --- |
-| (학습 후 기록) | seoulbike-v1 | | | | |
-
-## 주의
-
-Lambda 이미지의 scikit-learn 버전은 학습할 때의 버전과 같아야 합니다.
-`python -c "import sklearn; print(sklearn.__version__)"`로 확인한 값을 `infra/requirements.txt`에 고정하세요.
+| (학습 후 기록) | | | | | |

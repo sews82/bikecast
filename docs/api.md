@@ -33,7 +33,8 @@
 | --- | --- | --- |
 | 200 | - | 정상 |
 | 400 | VALIDATION_ERROR | 필드 누락, 범위·형식 오류, 잘못된 JSON |
-| 500 | INTERNAL_ERROR | 모델 로드 실패 등 서버 오류 |
+| 503 | MODEL_UNAVAILABLE | SageMaker Endpoint가 꺼져 있거나 호출 실패 |
+| 500 | INTERNAL_ERROR | 그 밖의 서버 오류 |
 
 ### 호출 예시
 

@@ -1,9 +1,9 @@
-"""Lambda 진입점: 검증 -> 예측 -> 저장 -> 응답 -> 로그.
+"""Lambda 진입점: 검증 -> SageMaker Endpoint 호출 -> 저장 -> 응답 -> 로그
+
+Lambda는 boto3만 쓰므로(런타임에 기본 포함) app/ 폴더를 ZIP으로 묶어 배포합니다.
 
 환경변수
-  MODEL_S3_URI   s3://<버킷>/models/<model_version>/model.joblib (없으면 MODEL_LOCAL_PATH 사용)
-  MODEL_LOCAL_PATH  로컬 시험용 모델 경로 (기본값: model/artifacts/model.joblib)
-  MODEL_VERSION  응답과 로그에 남길 모델 버전 (예: rf-20261129-a1b2c3d4e5f6)
+  ENDPOINT_NAME  SageMaker 실시간 Endpoint 이름 (예: bikecast-endpoint)
   TABLE_NAME     DynamoDB 테이블 이름 (없으면 저장을 건너뜀: 로컬 시험용)
 """
 import json
@@ -14,35 +14,40 @@ import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 
-import joblib
-import pandas as pd
-
 from validation import ValidationError, validate_input
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
-MODEL_VERSION = os.environ.get("MODEL_VERSION", "local-dev")
+ENDPOINT_NAME = os.environ.get("ENDPOINT_NAME", "bikecast-endpoint")
 TABLE_NAME = os.environ.get("TABLE_NAME")
 
-_model = None  # 콜드 스타트 때 한 번만 불러와서 재사용한다
+_runtime = None
 
 
-def _load_model():
-    global _model
-    if _model is not None:
-        return _model
-    s3_uri = os.environ.get("MODEL_S3_URI")
-    if s3_uri:
-        import boto3  # Lambda 런타임에 기본 포함
+class UpstreamError(Exception):
+    """SageMaker Endpoint 호출 실패 (Endpoint 꺼짐, 권한 없음 등)."""
 
-        bucket, key = s3_uri.removeprefix("s3://").split("/", 1)
-        local = "/tmp/model.joblib"
-        boto3.client("s3").download_file(bucket, key, local)
-        _model = joblib.load(local)
-    else:
-        _model = joblib.load(os.environ.get("MODEL_LOCAL_PATH", "model/artifacts/model.joblib"))
-    return _model
+
+def _invoke_endpoint(clean):
+    """SageMaker Endpoint에 한 건을 보내고 (예측값, model_version)을 돌려준다."""
+    global _runtime
+    import boto3
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    if _runtime is None:
+        _runtime = boto3.client("sagemaker-runtime")
+    try:
+        res = _runtime.invoke_endpoint(
+            EndpointName=ENDPOINT_NAME,
+            ContentType="application/json",
+            Accept="application/json",
+            Body=json.dumps({"instances": [clean]}),
+        )
+    except (ClientError, BotoCoreError) as e:
+        raise UpstreamError(str(e))
+    body = json.loads(res["Body"].read())
+    return body["predictions"][0], body["model_version"]
 
 
 def _save(record):
@@ -63,6 +68,18 @@ def _response(status_code, body):
     }
 
 
+def _error(status_code, request_id, started, error_type, message):
+    latency_ms = round((time.perf_counter() - started) * 1000, 1)
+    _log(request_id, "error", latency_ms, None, error_type)
+    return _response(status_code, {
+        "request_id": request_id,
+        "prediction": None,
+        "model_version": None,
+        "latency_ms": latency_ms,
+        "error": {"type": error_type, "message": message},
+    })
+
+
 def lambda_handler(event, context):
     started = time.perf_counter()
     request_id = None
@@ -80,63 +97,47 @@ def lambda_handler(event, context):
         request_id = str(payload.get("request_id") or uuid.uuid4())
         clean = validate_input(payload.get("input"))
 
-        pred = float(_model_predict(clean))
-        prediction = max(0, round(pred))
+        prediction, model_version = _invoke_endpoint(clean)
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
 
         _save({
             "request_id": request_id,
             "input": clean,
             "prediction": prediction,
-            "model_version": MODEL_VERSION,
+            "model_version": model_version,
+            "endpoint_name": ENDPOINT_NAME,
             "status": "success",
             "latency_ms": latency_ms,
             "created_at": datetime.now(timezone.utc).isoformat(),
         })
-        _log(request_id, "success", latency_ms)
+        _log(request_id, "success", latency_ms, model_version)
         return _response(200, {
             "request_id": request_id,
             "prediction": prediction,
-            "model_version": MODEL_VERSION,
+            "model_version": model_version,
             "latency_ms": latency_ms,
             "error": None,
         })
 
     except ValidationError as e:
-        latency_ms = round((time.perf_counter() - started) * 1000, 1)
-        _log(request_id, "error", latency_ms, "VALIDATION_ERROR")
-        return _response(400, {
-            "request_id": request_id,
-            "prediction": None,
-            "model_version": MODEL_VERSION,
-            "latency_ms": latency_ms,
-            "error": {"type": "VALIDATION_ERROR", "message": str(e)},
-        })
+        return _error(400, request_id, started, "VALIDATION_ERROR", str(e))
+    except UpstreamError:
+        logger.exception("endpoint error")
+        return _error(503, request_id, started, "MODEL_UNAVAILABLE",
+                      "예측 모델을 일시적으로 사용할 수 없습니다")
     except Exception:
-        latency_ms = round((time.perf_counter() - started) * 1000, 1)
         logger.exception("internal error")
-        _log(request_id, "error", latency_ms, "INTERNAL_ERROR")
-        return _response(500, {
-            "request_id": request_id,
-            "prediction": None,
-            "model_version": MODEL_VERSION,
-            "latency_ms": latency_ms,
-            "error": {"type": "INTERNAL_ERROR", "message": "서버 내부 오류가 발생했습니다"},
-        })
+        return _error(500, request_id, started, "INTERNAL_ERROR", "서버 내부 오류가 발생했습니다")
 
 
-def _model_predict(clean):
-    frame = pd.DataFrame([clean])
-    return _load_model().predict(frame)[0]
-
-
-def _log(request_id, status, latency_ms, error_type=None):
+def _log(request_id, status, latency_ms, model_version, error_type=None):
     # CloudWatch Logs에서 request_id로 검색할 수 있도록 한 줄 JSON으로 남긴다
     logger.info(json.dumps({
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "request_id": request_id,
         "status": status,
-        "model_version": MODEL_VERSION,
+        "endpoint_name": ENDPOINT_NAME,
+        "model_version": model_version,
         "error_type": error_type,
         "latency_ms": latency_ms,
     }, ensure_ascii=False))

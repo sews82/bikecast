@@ -1,27 +1,24 @@
-"""모델 학습: 데이터 -> 학습/평가 -> model.joblib + metrics.json
+"""모델 학습 + SageMaker 추론 진입점 (SageMaker Scikit-learn 컨테이너 1.2-1, Python 3.8과 호환되게 작성)
 
-사용법
-  python model/train.py --csv data/SeoulBikeData.csv   # 내려받은 CSV 사용
-  python model/train.py                                # ucimlrepo로 직접 내려받기 (인터넷 필요)
+하나의 파일이 두 역할을 합니다.
+1) 학습: SageMaker 학습 작업이 `python train.py`로 실행 -> /opt/ml/model 에 model.joblib, metrics.json 저장
+   로컬 실험: python model/train.py --csv data/SeoulBikeData.csv --model-dir model/artifacts
+2) 추론: SageMaker Endpoint가 이 파일의 model_fn / input_fn / predict_fn / output_fn 을 호출
 """
 import argparse
+import glob
 import hashlib
 import json
+import os
 from datetime import date
-from pathlib import Path
 
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.metrics import mean_absolute_error, mean_squared_error
-from sklearn.model_selection import train_test_split
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder
 
 DATASET_VERSION = "seoulbike-v1"
-OUT_DIR = Path(__file__).parent / "artifacts"
+NUMERIC = ["hour", "temperature_c", "humidity_pct", "wind_mps", "rainfall_mm", "snowfall_cm"]
+FEATURES = NUMERIC + ["season", "holiday"]
 
 # API 필드명 -> 원본 컬럼을 찾을 때 쓰는 키워드 (원본 컬럼명은 단위 표기가 섞여 있어 키워드로 찾는다)
 COLUMN_KEYWORDS = {
@@ -36,23 +33,16 @@ COLUMN_KEYWORDS = {
     "holiday": ["holiday"],
     "functioning_day": ["functioning"],
 }
-NUMERIC = ["hour", "temperature_c", "humidity_pct", "wind_mps", "rainfall_mm", "snowfall_cm"]
 
 
-def load_raw(csv_path):
-    if csv_path:
-        # 원본 CSV에는 '°' 같은 문자가 있어 utf-8로 안 읽히면 cp1252로 다시 읽는다
-        try:
-            return pd.read_csv(csv_path)
-        except UnicodeDecodeError:
-            return pd.read_csv(csv_path, encoding="cp1252")
-    from ucimlrepo import fetch_ucirepo
+# ---------------------------------------------------------------- 학습
 
-    ds = fetch_ucirepo(id=560)
-    parts = [ds.data.features]
-    if ds.data.targets is not None:
-        parts.append(ds.data.targets)
-    return pd.concat(parts, axis=1)
+def read_csv(path):
+    # 원본 CSV에는 '°' 같은 문자가 있어 utf-8로 안 읽히면 cp1252로 다시 읽는다
+    try:
+        return pd.read_csv(path)
+    except UnicodeDecodeError:
+        return pd.read_csv(path, encoding="cp1252")
 
 
 def find_columns(df):
@@ -61,14 +51,14 @@ def find_columns(df):
         hits = [c for c in df.columns if any(k in c.lower() for k in keys)
                 and not (name == "temperature_c" and "dew" in c.lower())]
         if not hits:
-            raise SystemExit(f"'{name}'에 해당하는 컬럼을 찾지 못했습니다. 실제 컬럼: {list(df.columns)}")
+            raise SystemExit("'{}'에 해당하는 컬럼을 찾지 못했습니다. 실제 컬럼: {}".format(name, list(df.columns)))
         mapping[name] = hits[0]
     return mapping
 
 
 def prepare(df):
     cols = find_columns(df)
-    print("컬럼 매핑:", json.dumps(cols, ensure_ascii=False, indent=2))
+    print("컬럼 매핑:", json.dumps(cols, ensure_ascii=False))
     # 운영하지 않은 날(대여 0건)은 예측 대상이 아니므로 뺀다
     df = df[df[cols["functioning_day"]].astype(str).str.lower() == "yes"]
     X = pd.DataFrame({k: df[cols[k]] for k in NUMERIC + ["season"]})
@@ -78,6 +68,11 @@ def prepare(df):
 
 
 def build_pipeline():
+    from sklearn.compose import ColumnTransformer
+    from sklearn.ensemble import RandomForestRegressor
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import OneHotEncoder
+
     pre = ColumnTransformer([
         ("season", OneHotEncoder(handle_unknown="ignore"), ["season"]),
         ("rest", "passthrough", NUMERIC + ["holiday"]),
@@ -86,12 +81,11 @@ def build_pipeline():
     return Pipeline([("pre", pre), ("model", model)])
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--csv", help="SeoulBikeData.csv 경로")
-    args = parser.parse_args()
+def train(csv_path, model_dir):
+    from sklearn.metrics import mean_absolute_error, mean_squared_error
+    from sklearn.model_selection import train_test_split
 
-    X, y = prepare(load_raw(args.csv))
+    X, y = prepare(read_csv(csv_path))
     X_tr, X_te, y_tr, y_te = train_test_split(X, y, test_size=0.2, random_state=42)
 
     # 기준선: 시간대별 평균 대여 수
@@ -101,26 +95,77 @@ def main():
     pipe = build_pipeline().fit(X_tr, y_tr)
     pred = pipe.predict(X_te)
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    model_path = OUT_DIR / "model.joblib"
+    os.makedirs(model_dir, exist_ok=True)
+    model_path = os.path.join(model_dir, "model.joblib")
     joblib.dump(pipe, model_path)
-    sha = hashlib.sha256(model_path.read_bytes()).hexdigest()
-    model_version = f"rf-{date.today():%Y%m%d}-{sha[:12]}"
+    with open(model_path, "rb") as f:
+        sha = hashlib.sha256(f.read()).hexdigest()
 
+    import sklearn
     metrics = {
-        "model_version": model_version,
+        "model_version": "rf-{:%Y%m%d}-{}".format(date.today(), sha[:12]),
         "dataset_version": DATASET_VERSION,
+        "sklearn_version": sklearn.__version__,
         "sha256": sha,
-        "rows_train": len(X_tr),
-        "rows_test": len(X_te),
+        "rows_train": int(len(X_tr)),
+        "rows_test": int(len(X_te)),
         "mae": round(float(mean_absolute_error(y_te, pred)), 2),
         "rmse": round(float(np.sqrt(mean_squared_error(y_te, pred))), 2),
         "baseline_mae": round(float(mean_absolute_error(y_te, base_pred)), 2),
     }
-    (OUT_DIR / "metrics.json").write_text(json.dumps(metrics, indent=2, ensure_ascii=False))
-    print(json.dumps(metrics, indent=2, ensure_ascii=False))
+    with open(os.path.join(model_dir, "metrics.json"), "w", encoding="utf-8") as f:
+        json.dump(metrics, f, indent=2, ensure_ascii=False)
+    # SageMaker 학습 작업에서는 이 출력이 CloudWatch 로그(/aws/sagemaker/TrainingJobs)에 남는다
+    print(json.dumps(metrics, ensure_ascii=False))
     print("성공 기준(MAE < 기준선 MAE):", "통과" if metrics["mae"] < metrics["baseline_mae"] else "미달")
+    return metrics
 
+
+# ---------------------------------------------------------------- SageMaker 추론 함수
+
+def model_fn(model_dir):
+    """Endpoint가 시작될 때 한 번 호출된다."""
+    with open(os.path.join(model_dir, "metrics.json"), encoding="utf-8") as f:
+        version = json.load(f)["model_version"]
+    return {"pipeline": joblib.load(os.path.join(model_dir, "model.joblib")), "model_version": version}
+
+
+def input_fn(request_body, request_content_type):
+    """요청 본문: {"instances": [{hour, temperature_c, ..., season, holiday}, ...]}"""
+    if request_content_type != "application/json":
+        raise ValueError("지원하지 않는 Content-Type: {}".format(request_content_type))
+    if isinstance(request_body, (bytes, bytearray)):
+        request_body = request_body.decode("utf-8")
+    rows = json.loads(request_body)["instances"]
+    return pd.DataFrame(rows, columns=FEATURES)
+
+
+def predict_fn(input_data, model):
+    preds = model["pipeline"].predict(input_data)
+    return {"predictions": [max(0, int(round(float(p)))) for p in preds],
+            "model_version": model["model_version"]}
+
+
+def output_fn(prediction, accept):
+    return json.dumps(prediction), "application/json"
+
+
+# ---------------------------------------------------------------- 실행
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    # SageMaker 학습 작업은 SM_MODEL_DIR, SM_CHANNEL_TRAIN 환경변수를 넣어 준다
+    parser.add_argument("--model-dir", default=os.environ.get("SM_MODEL_DIR", "model/artifacts"))
+    parser.add_argument("--train-dir", default=os.environ.get("SM_CHANNEL_TRAIN"))
+    parser.add_argument("--csv", help="로컬 실험용 CSV 경로")
+    args = parser.parse_args()
+
+    csv_path = args.csv
+    if csv_path is None and args.train_dir:
+        found = sorted(glob.glob(os.path.join(args.train_dir, "*.csv")))
+        if not found:
+            raise SystemExit("학습 채널 {}에 CSV가 없습니다".format(args.train_dir))
+        csv_path = found[0]
+    if csv_path is None:
+        raise SystemExit("--csv 경로를 주거나 SageMaker 학습 작업에서 실행하세요")
+    train(csv_path, args.model_dir)

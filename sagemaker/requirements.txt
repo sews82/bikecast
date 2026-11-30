@@ -1,0 +1,4 @@
+# 학습·배포 스크립트를 실행하는 컴퓨터(또는 SageMaker Studio)에 설치
+# SageMaker Python SDK v3는 SKLearn 같은 Estimator 클래스를 없앴으므로 v2를 사용
+sagemaker>=2.200,<3
+boto3
