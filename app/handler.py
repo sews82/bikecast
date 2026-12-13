@@ -1,4 +1,7 @@
-"""Lambda 진입점: 검증 -> SageMaker Endpoint 호출 -> 저장 -> 응답 -> 로그
+"""Lambda 진입점
+
+  POST /predict                     검증 -> SageMaker Endpoint 호출 -> 저장 -> 응답 -> 로그
+  GET  /predictions/{request_id}    DynamoDB에 저장된 예측 기록 한 건을 조회
 
 Lambda는 boto3만 쓰므로(런타임에 기본 포함) app/ 폴더를 ZIP으로 묶어 배포합니다.
 
@@ -6,6 +9,7 @@ Lambda는 boto3만 쓰므로(런타임에 기본 포함) app/ 폴더를 ZIP으�
   ENDPOINT_NAME  SageMaker 실시간 Endpoint 이름 (예: bikecast-endpoint)
   TABLE_NAME     DynamoDB 테이블 이름 (없으면 저장을 건너뜀: 로컬 시험용)
 """
+import base64
 import json
 import logging
 import os
@@ -60,6 +64,25 @@ def _save(record):
     boto3.resource("dynamodb").Table(TABLE_NAME).put_item(Item=item)
 
 
+def _load(request_id):
+    """DynamoDB에서 request_id로 한 건을 읽는다. 없으면 None."""
+    import boto3
+
+    res = boto3.resource("dynamodb").Table(TABLE_NAME).get_item(Key={"request_id": request_id})
+    return res.get("Item")
+
+
+def _plain(value):
+    """DynamoDB가 돌려준 Decimal을 JSON에 넣을 수 있는 int/float로 바꾼다."""
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    return value
+
+
 def _response(status_code, body):
     return {
         "statusCode": status_code,
@@ -80,12 +103,59 @@ def _error(status_code, request_id, started, error_type, message):
     })
 
 
+def _method(event):
+    if not isinstance(event, dict):
+        return None
+    return ((event.get("requestContext") or {}).get("http") or {}).get("method")
+
+
 def lambda_handler(event, context):
+    # API Gateway(HTTP API)는 requestContext.http.method에 요청 방식을 담아 보낸다
+    if _method(event) == "GET":
+        return _get_prediction(event)
+    return _predict(event)
+
+
+def _get_prediction(event):
+    started = time.perf_counter()
+    request_id = ((event.get("pathParameters") or {}).get("request_id") or "").strip()
+    try:
+        if not request_id:
+            return _lookup_error(400, None, started, "VALIDATION_ERROR", "request_id가 필요합니다")
+        if not TABLE_NAME:
+            return _lookup_error(503, request_id, started, "STORAGE_UNAVAILABLE",
+                                 "저장소가 설정되지 않았습니다")
+        item = _load(request_id)
+        latency_ms = round((time.perf_counter() - started) * 1000, 1)
+        if item is None:
+            return _lookup_error(404, request_id, started, "NOT_FOUND",
+                                 "해당 request_id의 예측 기록이 없습니다")
+        _log(request_id, "found", latency_ms, item.get("model_version"), action="lookup")
+        return _response(200, {"request_id": request_id, "record": _plain(item), "error": None})
+    except Exception:
+        logger.exception("lookup error")
+        return _lookup_error(500, request_id, started, "INTERNAL_ERROR", "서버 내부 오류가 발생했습니다")
+
+
+def _lookup_error(status_code, request_id, started, error_type, message):
+    latency_ms = round((time.perf_counter() - started) * 1000, 1)
+    _log(request_id, "error", latency_ms, None, error_type, action="lookup")
+    return _response(status_code, {
+        "request_id": request_id,
+        "record": None,
+        "error": {"type": error_type, "message": message},
+    })
+
+
+def _predict(event):
     started = time.perf_counter()
     request_id = None
     try:
         # API Gateway 프록시 통합이면 body가 문자열로 들어온다
         payload = event.get("body", event) if isinstance(event, dict) else event
+        # HTTP API가 본문을 base64로 인코딩해 보낸 경우 되돌린다
+        if isinstance(event, dict) and event.get("isBase64Encoded") and isinstance(payload, str):
+            payload = base64.b64decode(payload).decode("utf-8")
         if isinstance(payload, str):
             try:
                 payload = json.loads(payload)
@@ -130,10 +200,11 @@ def lambda_handler(event, context):
         return _error(500, request_id, started, "INTERNAL_ERROR", "서버 내부 오류가 발생했습니다")
 
 
-def _log(request_id, status, latency_ms, model_version, error_type=None):
+def _log(request_id, status, latency_ms, model_version, error_type=None, action="predict"):
     # CloudWatch Logs에서 request_id로 검색할 수 있도록 한 줄 JSON으로 남긴다
     logger.info(json.dumps({
         "timestamp": datetime.now(timezone.utc).isoformat(),
+        "action": action,
         "request_id": request_id,
         "status": status,
         "endpoint_name": ENDPOINT_NAME,

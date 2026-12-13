@@ -86,6 +86,15 @@ def test_broken_json_returns_400():
     assert res["statusCode"] == 400
 
 
+def test_base64_body_is_decoded(monkeypatch):
+    import base64
+    monkeypatch.setattr(handler, "_invoke_endpoint", lambda clean: (100, "rf-test-000000000000"))
+    raw = load("ok.json")["body"]
+    event = {"body": base64.b64encode(raw.encode("utf-8")).decode("ascii"), "isBase64Encoded": True}
+    res = handler.lambda_handler(event, None)
+    assert res["statusCode"] == 200
+
+
 def test_endpoint_down_returns_503(monkeypatch):
     def down(clean):
         raise handler.UpstreamError("Could not find endpoint")
@@ -94,6 +103,54 @@ def test_endpoint_down_returns_503(monkeypatch):
     body = json.loads(res["body"])
     assert res["statusCode"] == 503
     assert body["error"]["type"] == "MODEL_UNAVAILABLE"
+
+
+# ---- 2-1. 조회 API (GET /predictions/{request_id}, DynamoDB는 가짜로 대체) ----
+
+def get_event(request_id):
+    return {
+        "routeKey": "GET /predictions/{request_id}",
+        "requestContext": {"http": {"method": "GET"}},
+        "pathParameters": {"request_id": request_id} if request_id is not None else None,
+    }
+
+
+def test_lookup_found_returns_200_with_plain_numbers(monkeypatch):
+    from decimal import Decimal
+    monkeypatch.setattr(handler, "TABLE_NAME", "bike_predictions")
+    stored = {"request_id": "req-0001", "prediction": Decimal("885"),
+              "latency_ms": Decimal("2869.2"), "input": {"hour": Decimal("8"), "holiday": False}}
+    monkeypatch.setattr(handler, "_load", lambda rid: stored if rid == "req-0001" else None)
+    res = handler.lambda_handler(get_event("req-0001"), None)
+    body = json.loads(res["body"])
+    assert res["statusCode"] == 200
+    assert body["record"]["prediction"] == 885
+    assert body["record"]["latency_ms"] == 2869.2
+    assert body["record"]["input"]["hour"] == 8
+    assert body["error"] is None
+
+
+def test_lookup_unknown_id_returns_404(monkeypatch):
+    monkeypatch.setattr(handler, "TABLE_NAME", "bike_predictions")
+    monkeypatch.setattr(handler, "_load", lambda rid: None)
+    res = handler.lambda_handler(get_event("no-such-id"), None)
+    assert res["statusCode"] == 404
+    assert json.loads(res["body"])["error"]["type"] == "NOT_FOUND"
+
+
+def test_lookup_without_id_returns_400(monkeypatch):
+    monkeypatch.setattr(handler, "TABLE_NAME", "bike_predictions")
+    res = handler.lambda_handler(get_event(None), None)
+    assert res["statusCode"] == 400
+
+
+def test_lookup_does_not_call_endpoint(monkeypatch):
+    def must_not_call(clean):
+        raise AssertionError("조회는 Endpoint를 호출하면 안 됩니다")
+    monkeypatch.setattr(handler, "_invoke_endpoint", must_not_call)
+    monkeypatch.setattr(handler, "TABLE_NAME", "bike_predictions")
+    monkeypatch.setattr(handler, "_load", lambda rid: {"request_id": rid})
+    assert handler.lambda_handler(get_event("req-0001"), None)["statusCode"] == 200
 
 
 # ---- 3. SageMaker 추론 함수 (model_fn -> input_fn -> predict_fn -> output_fn) ----

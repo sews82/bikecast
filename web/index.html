@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BikeCast · 서울 자전거 대여 수요 예측</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable.min.css">
+<style>
+  :root {
+    --ground: #EEF1EF;
+    --paper: #FFFFFF;
+    --ink: #16212A;
+    --muted: #5A6872;
+    --line: #CBD3CF;
+    --lane: #1F6F4A;
+    --lane-soft: #D5E6DC;
+    --signal: #9A6A00;
+    --signal-soft: #F6EBCF;
+    --stop: #B42318;
+    --stop-soft: #F8DEDB;
+    --radius-s: 6px;
+    --radius-l: 14px;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--ground);
+    color: var(--ink);
+    font-family: "Pretendard Variable", Pretendard, system-ui, -apple-system, "Malgun Gothic", sans-serif;
+    font-size: 16px;
+    line-height: 1.55;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 28px 24px 56px; }
+
+  /* 머리말 */
+  header.top {
+    display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;
+    gap: 12px 24px; padding-bottom: 20px; border-bottom: 2px solid var(--ink);
+  }
+  header.top h1 { margin: 0; font-size: 30px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; }
+  header.top p { margin: 4px 0 0; color: var(--muted); font-size: 15px; }
+  details.api { font-size: 14px; min-width: 260px; }
+  details.api summary { cursor: pointer; color: var(--muted); list-style: none; }
+  details.api summary::-webkit-details-marker { display: none; }
+  details.api summary .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--stop); margin-right: 6px; vertical-align: 1px; }
+  details.api[data-ready="true"] summary .dot { background: var(--lane); }
+  details.api .row { display: flex; gap: 8px; margin-top: 8px; }
+  details.api input { flex: 1; min-width: 0; }
+
+  /* 본문 배치 */
+  main.grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 40px; margin-top: 28px; align-items: start; }
+  h2 { font-size: 19px; font-weight: 700; margin: 0 0 14px; letter-spacing: -0.01em; }
+  .hint { color: var(--muted); font-size: 14px; margin: -8px 0 16px; }
+
+  /* 입력 */
+  .presets { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+  .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
+  .field label, .field .label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 5px; }
+  .field .unit { color: var(--muted); font-weight: 400; }
+  .field.wide { grid-column: 1 / -1; }
+  input[type="number"], input[type="text"], input[type="url"], select {
+    width: 100%; font: inherit; font-variant-numeric: tabular-nums;
+    padding: 9px 11px; border: 1px solid var(--line); border-radius: var(--radius-s);
+    background: var(--paper); color: var(--ink);
+  }
+  input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-visible, .seg label:focus-within {
+    outline: 3px solid #2F80C8; outline-offset: 2px;
+  }
+  .hour-row { display: flex; align-items: center; gap: 14px; }
+  .hour-row input[type="range"] { flex: 1; accent-color: var(--lane); }
+  .hour-row output { font-size: 22px; font-weight: 700; min-width: 4.2em; text-align: right; font-variant-numeric: tabular-nums; }
+
+  .seg { display: flex; border: 1px solid var(--line); border-radius: var(--radius-s); overflow: hidden; background: var(--paper); }
+  .seg label { flex: 1; text-align: center; padding: 9px 4px; cursor: pointer; font-size: 15px; border-right: 1px solid var(--line); margin: 0; font-weight: 500; }
+  .seg label:last-child { border-right: 0; }
+  .seg input { position: absolute; opacity: 0; pointer-events: none; }
+  .seg label:has(input:checked) { background: var(--ink); color: #fff; font-weight: 700; }
+
+  .check { display: flex; align-items: center; gap: 10px; padding: 9px 0; font-size: 15px; cursor: pointer; }
+  .check input { width: 18px; height: 18px; accent-color: var(--lane); }
+
+  button {
+    font: inherit; cursor: pointer; border-radius: var(--radius-s);
+    border: 1px solid var(--ink); background: transparent; color: var(--ink); padding: 8px 14px; font-size: 14px;
+  }
+  button.primary { background: var(--lane); border-color: var(--lane); color: #fff; font-weight: 700; font-size: 17px; padding: 13px 22px; width: 100%; margin-top: 22px; }
+  button.primary:hover { background: #185B3C; }
+  button.ghost { border-color: var(--line); background: var(--paper); }
+  button.ghost:hover { border-color: var(--ink); }
+  button:disabled { opacity: .55; cursor: progress; }
+
+  /* 결과 */
+  .result { background: var(--paper); border-radius: var(--radius-l); padding: 26px 28px 24px; border: 1px solid var(--line); position: sticky; top: 20px; }
+  .result .status { font-size: 14px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; }
+  .result .status b { font-variant-numeric: tabular-nums; }
+  .big { margin: 6px 0 2px; font-size: clamp(64px, 9vw, 96px); font-weight: 800; letter-spacing: -0.04em; line-height: 1; font-variant-numeric: tabular-nums; }
+  .big small { font-size: 24px; font-weight: 600; letter-spacing: 0; margin-left: 6px; color: var(--muted); }
+  .caption { color: var(--muted); font-size: 15px; margin: 6px 0 20px; }
+
+  .scale { position: relative; height: 12px; border-radius: 6px; background: var(--lane-soft); margin: 30px 0 8px; }
+  .scale .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 6px; background: var(--lane); width: 0; transition: width .5s ease; }
+  .scale .avg { position: absolute; top: -6px; bottom: -6px; width: 2px; background: var(--ink); }
+  .scale .avg span { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); font-size: 12px; white-space: nowrap; color: var(--ink); margin-bottom: 2px; }
+  .scale-ends { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  dl.meta { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 22px 0 0; font-size: 14px; }
+  dl.meta dt { color: var(--muted); }
+  dl.meta dd { margin: 0; font-variant-numeric: tabular-nums; word-break: break-all; }
+  .meta-actions { margin-top: 14px; }
+
+  .empty { color: var(--muted); padding: 30px 0 10px; }
+  .empty strong { display: block; color: var(--ink); font-size: 18px; margin-bottom: 4px; }
+
+  .alert { border-radius: var(--radius-s); padding: 14px 16px; margin-top: 8px; font-size: 15px; }
+  .alert.warn { background: var(--signal-soft); color: #4D3500; }
+  .alert.err { background: var(--stop-soft); color: #5C120C; }
+  .alert b { display: block; margin-bottom: 2px; }
+  .alert code { font-size: 13px; background: rgba(0,0,0,.06); padding: 1px 5px; border-radius: 4px; }
+
+  /* 조회 */
+  section.lookup { margin-top: 48px; padding-top: 24px; border-top: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 40px; }
+  .lookup-form { display: flex; gap: 8px; }
+  .lookup-form input { flex: 1; }
+  .recent { margin-top: 18px; font-size: 14px; }
+  .recent p { margin: 0 0 6px; color: var(--muted); }
+  .recent ul { list-style: none; padding: 0; margin: 0; }
+  .recent li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+  .recent li button { border: 0; padding: 0; text-decoration: underline; color: var(--lane); font-size: 14px; text-align: left; word-break: break-all; }
+  .recent li span { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  table.record { width: 100%; border-collapse: collapse; font-size: 14px; background: var(--paper); border-radius: var(--radius-s); overflow: hidden; }
+  table.record th, table.record td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--ground); vertical-align: top; }
+  table.record th { color: var(--muted); font-weight: 500; width: 38%; }
+  table.record td { font-variant-numeric: tabular-nums; word-break: break-all; }
+
+  footer { margin-top: 48px; color: var(--muted); font-size: 13px; }
+
+  @media (max-width: 820px) {
+    main.grid, section.lookup { grid-template-columns: 1fr; gap: 28px; }
+    .result { position: static; }
+  }
+  @media (max-width: 480px) {
+    .fields { grid-template-columns: 1fr; }
+    .wrap { padding: 20px 16px 40px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .scale .fill { transition: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>BikeCast</h1>
+      <p>시간과 날씨를 넣으면 서울 전체의 한 시간 자전거 대여 건수를 예측합니다.</p>
+    </div>
+    <details class="api" id="apiBox">
+      <summary><span class="dot" aria-hidden="true"></span><span id="apiLabel">API 주소를 설정하세요</span></summary>
+      <div class="row">
+        <input type="url" id="apiUrl" placeholder="https://xxxx.execute-api.ap-northeast-2.amazonaws.com" aria-label="API 기본 주소">
+        <button type="button" class="ghost" id="apiSave">저장</button>
+      </div>
+    </details>
+  </header>
+
+  <main class="grid">
+    <section aria-labelledby="inTitle">
+      <h2 id="inTitle">조건 입력</h2>
+      <p class="hint">예시를 누르면 값이 채워집니다. 범위를 벗어난 값도 그대로 보내 서버 검증을 시험할 수 있습니다.</p>
+      <div class="presets">
+        <button type="button" class="ghost" data-preset="summer">여름 퇴근길 18시</button>
+        <button type="button" class="ghost" data-preset="winter">겨울 출근길 8시</button>
+        <button type="button" class="ghost" data-preset="rain">가을 비 오는 아침</button>
+        <button type="button" class="ghost" data-preset="bad">잘못된 값 (습도 150%)</button>
+      </div>
+
+      <form id="predictForm" novalidate>
+        <div class="fields">
+          <div class="field wide">
+            <label for="hour">시각</label>
+            <div class="hour-row">
+              <input type="range" id="hour" name="hour" min="0" max="23" step="1" value="8">
+              <output id="hourOut" for="hour">08:00</output>
+            </div>
+          </div>
+          <div class="field">
+            <label for="temperature_c">기온 <span class="unit">℃</span></label>
+            <input type="number" id="temperature_c" name="temperature_c" step="0.1" value="12">
+          </div>
+          <div class="field">
+            <label for="humidity_pct">습도 <span class="unit">%</span></label>
+            <input type="number" id="humidity_pct" name="humidity_pct" step="1" value="70">
+          </div>
+          <div class="field">
+            <label for="wind_mps">풍속 <span class="unit">m/s</span></label>
+            <input type="number" id="wind_mps" name="wind_mps" step="0.1" value="1.5">
+          </div>
+          <div class="field">
+            <label for="rainfall_mm">강수량 <span class="unit">mm</span></label>
+            <input type="number" id="rainfall_mm" name="rainfall_mm" step="0.1" value="2">
+          </div>
+          <div class="field">
+            <label for="snowfall_cm">적설량 <span class="unit">cm</span></label>
+            <input type="number" id="snowfall_cm" name="snowfall_cm" step="0.1" value="0">
+          </div>
+          <div class="field">
+            <span class="label">공휴일</span>
+            <label class="check"><input type="checkbox" id="holiday" name="holiday"> 공휴일이에요</label>
+          </div>
+          <div class="field wide">
+            <span class="label" id="seasonLabel">계절</span>
+            <div class="seg" role="radiogroup" aria-labelledby="seasonLabel">
+              <label><input type="radio" name="season" value="Spring"> 봄</label>
+              <label><input type="radio" name="season" value="Summer"> 여름</label>
+              <label><input type="radio" name="season" value="Autumn" checked> 가을</label>
+              <label><input type="radio" name="season" value="Winter"> 겨울</label>
+            </div>
+          </div>
+        </div>
+        <button type="submit" class="primary" id="predictBtn">예측하기</button>
+      </form>
+    </section>
+
+    <section class="result" aria-labelledby="outTitle" aria-live="polite">
+      <h2 id="outTitle">예측 결과</h2>
+      <div id="resultBody">
+        <div class="empty"><strong>아직 예측한 결과가 없습니다</strong>왼쪽에서 조건을 정하고 예측하기를 누르세요.</div>
+      </div>
+    </section>
+  </main>
+
+  <section class="lookup" aria-labelledby="lkTitle">
+    <div>
+      <h2 id="lkTitle">저장된 예측 조회</h2>
+      <p class="hint">예측할 때마다 결과가 DynamoDB에 저장됩니다. 요청 ID로 다시 꺼내 봅니다. 모델 서버가 꺼져 있어도 조회는 됩니다.</p>
+      <form class="lookup-form" id="lookupForm">
+        <input type="text" id="lookupId" placeholder="요청 ID (예: req-0001)" aria-label="조회할 요청 ID" autocomplete="off">
+        <button type="submit" class="ghost" id="lookupBtn">조회하기</button>
+      </form>
+      <div class="recent" id="recent" hidden>
+        <p>이 화면에서 보낸 요청</p>
+        <ul id="recentList"></ul>
+      </div>
+    </div>
+    <div id="lookupBody" aria-live="polite"></div>
+  </section>
+
+  <footer>
+    요청은 API Gateway와 Lambda를 거쳐 SageMaker Endpoint에서 예측되고, 결과는 DynamoDB에 저장됩니다. 모델은 2017년 12월부터 2018년 11월까지의 서울 공공자전거 대여 기록으로 학습했습니다.
+  </footer>
+</div>
+
+<script>
+(() => {
+  // 학습 데이터(운영일 8,465시간) 기준 값: 그래프의 눈금으로만 사용
+  const DATA_MAX = 3556, DATA_MEAN = 729, MODEL_MAE = 147;
+  const DEFAULT_API = "";          // 비워 두면 화면에서 입력한 주소를 씀
+  const $ = (id) => document.getElementById(id);
+  const fmt = (n) => Number(n).toLocaleString("ko-KR");
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  // 저장 시각(UTC)을 한국 시간으로: 브라우저 시간대 설정과 무관하게 9시간을 더한다 (한국은 서머타임 없음)
+  function toKst(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return iso;
+    const k = new Date(d.getTime() + 9 * 3600 * 1000);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${k.getUTCFullYear()}-${p(k.getUTCMonth() + 1)}-${p(k.getUTCDate())} ${p(k.getUTCHours())}:${p(k.getUTCMinutes())}:${p(k.getUTCSeconds())}`;
+  }
+  const SEASON_KO = { Spring: "봄", Summer: "여름", Autumn: "가을", Winter: "겨울" };
+
+  // ---- API 주소 (?api=주소 > 저장값 > DEFAULT_API) ----
+  let apiBase = "";
+  function store(key, val) { try { localStorage.setItem(key, val); } catch (e) {} }
+  function load(key) { try { return localStorage.getItem(key) || ""; } catch (e) { return ""; } }
+  function setApi(url) {
+    apiBase = (url || "").trim().replace(/\/+$/, "").replace(/\/predict$/, "");
+    $("apiUrl").value = apiBase;
+    $("apiBox").dataset.ready = apiBase ? "true" : "false";
+    $("apiLabel").textContent = apiBase ? "API 연결 주소: " + apiBase.replace(/^https?:\/\//, "").split(".")[0] + "…" : "API 주소를 설정하세요";
+    if (!apiBase) $("apiBox").open = true;
+  }
+  const fromQuery = new URLSearchParams(location.search).get("api");
+  setApi(fromQuery || load("bikecast_api") || DEFAULT_API);
+  $("apiSave").addEventListener("click", () => {
+    setApi($("apiUrl").value); store("bikecast_api", apiBase);
+    if (apiBase) $("apiBox").open = false;
+  });
+
+  // ---- 입력 ----
+  const hour = $("hour");
+  const showHour = () => { $("hourOut").textContent = String(hour.value).padStart(2, "0") + ":00"; };
+  hour.addEventListener("input", showHour);
+
+  const PRESETS = {
+    summer: { hour: 18, temperature_c: 25, humidity_pct: 50, wind_mps: 2.0, rainfall_mm: 0, snowfall_cm: 0, season: "Summer", holiday: false },
+    winter: { hour: 8, temperature_c: -2, humidity_pct: 45, wind_mps: 2.0, rainfall_mm: 0, snowfall_cm: 0, season: "Winter", holiday: false },
+    rain:   { hour: 8, temperature_c: 12, humidity_pct: 70, wind_mps: 1.5, rainfall_mm: 2, snowfall_cm: 0, season: "Autumn", holiday: false },
+    bad:    { hour: 8, temperature_c: 12, humidity_pct: 150, wind_mps: 1.5, rainfall_mm: 2, snowfall_cm: 0, season: "Autumn", holiday: false },
+  };
+  document.querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", () => {
+    const p = PRESETS[b.dataset.preset];
+    for (const k of ["hour", "temperature_c", "humidity_pct", "wind_mps", "rainfall_mm", "snowfall_cm"]) $(k).value = p[k];
+    document.querySelector(`input[name="season"][value="${p.season}"]`).checked = true;
+    $("holiday").checked = p.holiday;
+    showHour();
+  }));
+
+  function readInput() {
+    const num = (id) => { const v = $(id).value.trim(); return v === "" ? null : Number(v); };
+    return {
+      hour: Number(hour.value),
+      temperature_c: num("temperature_c"), humidity_pct: num("humidity_pct"), wind_mps: num("wind_mps"),
+      rainfall_mm: num("rainfall_mm"), snowfall_cm: num("snowfall_cm"),
+      season: (document.querySelector('input[name="season"]:checked') || {}).value,
+      holiday: $("holiday").checked,
+    };
+  }
+
+  // ---- 호출 공통 ----
+  async function call(path, options) {
+    if (!apiBase) return { network: "API 주소가 비어 있습니다. 오른쪽 위에서 API 주소를 입력하고 저장하세요." };
+    const t0 = performance.now();
+    try {
+      const res = await fetch(apiBase + path, options);
+      let body = null; try { body = await res.json(); } catch (e) {}
+      return { status: res.status, body, ms: Math.round(performance.now() - t0) };
+    } catch (e) {
+      const local = location.protocol === "file:" ? " PC 파일(file://)로 연 화면은 브라우저가 출처를 null로 보내 API가 거부합니다. setup_web.sh로 배포한 웹 주소에서 여세요." : "";
+      return { network: "API에 연결하지 못했습니다." + (local || " 주소가 맞는지, CloudShell에서 setup_ui.sh(CORS 설정)를 실행했는지 확인하세요.") };
+    }
+  }
+
+  function errorBox(r) {
+    if (r.network) return `<div class="alert err"><b>연결 실패</b>${esc(r.network)}</div>`;
+    const e = (r.body && r.body.error) || {};
+    const guide = {
+      VALIDATION_ERROR: "입력값을 고친 뒤 다시 보내세요. 이 요청은 모델까지 가지 않고 Lambda에서 걸러졌습니다.",
+      MODEL_UNAVAILABLE: "SageMaker Endpoint가 꺼져 있습니다. CloudShell에서 deploy_endpoint.py로 배포한 뒤 다시 시도하세요.",
+      NOT_FOUND: "이 요청 ID로 저장된 예측이 없습니다. ID를 확인하세요.",
+    }[e.type] || "잠시 후 다시 시도하세요. 계속되면 CloudWatch 로그를 확인하세요.";
+    const cls = r.status === 503 ? "warn" : "err";
+    return `<div class="alert ${cls}"><b>HTTP ${esc(r.status)} · ${esc(e.type || "오류")}</b>${esc(e.message || "")}<br>${esc(guide)}</div>`;
+  }
+
+  // ---- 예측 ----
+  const recent = [];
+  $("predictForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const btn = $("predictBtn");
+    btn.disabled = true; btn.textContent = "예측하는 중…";
+    const input = readInput();
+    const r = await call("/predict", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ input }) });
+    btn.disabled = false; btn.textContent = "예측하기";
+    renderResult(r, input);
+  });
+
+  function renderResult(r, input) {
+    const out = $("resultBody");
+    if (r.network || r.status !== 200) {
+      // 실패한 요청은 저장되지 않으므로 조회 목록에 넣지 않는다
+      out.innerHTML = errorBox(r);
+      return;
+    }
+    const b = r.body;
+    const pct = Math.min(100, (b.prediction / DATA_MAX) * 100);
+    const cond = `${SEASON_KO[input.season] || input.season} ${String(input.hour).padStart(2, "0")}시 · ${input.temperature_c}℃ · 습도 ${input.humidity_pct}% · 비 ${input.rainfall_mm}mm${input.holiday ? " · 공휴일" : ""}`;
+    out.innerHTML = `
+      <div class="status"><span>HTTP <b>200</b> 정상</span><span>서버 처리 <b>${fmt(b.latency_ms)}</b> ms</span></div>
+      <div class="big">${fmt(b.prediction)}<small>대</small></div>
+      <p class="caption">${esc(cond)} 조건에서 예상되는 서울 전체 한 시간 대여 건수입니다. 모델 평균 오차는 약 ±${MODEL_MAE}대입니다.</p>
+      <div class="scale" role="img" aria-label="학습 데이터 최대 ${fmt(DATA_MAX)}대 중 ${fmt(b.prediction)}대 위치">
+        <div class="fill" id="fill"></div>
+        <div class="avg" style="left:${(DATA_MEAN / DATA_MAX) * 100}%"><span>평균 ${fmt(DATA_MEAN)}</span></div>
+      </div>
+      <div class="scale-ends"><span>0</span><span>학습 데이터 최대 ${fmt(DATA_MAX)}</span></div>
+      <dl class="meta">
+        <dt>요청 ID</dt><dd>${esc(b.request_id)}</dd>
+        <dt>모델 버전</dt><dd>${esc(b.model_version)}</dd>
+        <dt>왕복 시간</dt><dd>${fmt(r.ms)} ms (브라우저 기준)</dd>
+      </dl>
+      <div class="meta-actions"><button type="button" class="ghost" id="toLookup">이 요청 조회하기</button></div>`;
+    requestAnimationFrame(() => { $("fill").style.width = pct + "%"; });
+    $("toLookup").addEventListener("click", () => lookup(b.request_id));
+    addRecent(b.request_id, b.prediction);
+  }
+
+  function addRecent(id, prediction) {
+    recent.unshift({ id, prediction });
+    if (recent.length > 5) recent.pop();
+    $("recent").hidden = false;
+    $("recentList").innerHTML = recent.map((x, i) =>
+      `<li><button type="button" data-i="${i}">${esc(x.id)}</button><span>${fmt(x.prediction)}대</span></li>`).join("");
+    $("recentList").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => lookup(recent[b.dataset.i].id)));
+  }
+
+  // ---- 조회 ----
+  $("lookupForm").addEventListener("submit", (ev) => { ev.preventDefault(); lookup($("lookupId").value); });
+
+  async function lookup(id) {
+    id = (id || "").trim();
+    $("lookupId").value = id;
+    const out = $("lookupBody");
+    if (!id) { out.innerHTML = `<div class="alert err"><b>요청 ID를 입력하세요</b>예측 결과의 요청 ID를 넣으면 저장된 기록을 보여 줍니다.</div>`; return; }
+    out.innerHTML = `<p class="hint">조회하는 중…</p>`;
+    const r = await call("/predictions/" + encodeURIComponent(id), { method: "GET" });
+    if (r.network || r.status !== 200) { out.innerHTML = errorBox(r); return; }
+    const rec = r.body.record || {};
+    const inp = rec.input || {};
+    const when = rec.created_at ? toKst(rec.created_at) : "-";
+    const rows = [
+      ["요청 ID", rec.request_id],
+      ["예측 결과", rec.prediction != null ? fmt(rec.prediction) + "대" : "-"],
+      ["저장 시각 (한국, UTC+9)", when],
+      ["모델 버전", rec.model_version],
+      ["시각", inp.hour != null ? String(inp.hour).padStart(2, "0") + ":00" : "-"],
+      ["계절", SEASON_KO[inp.season] || inp.season],
+      ["기온 / 습도", `${inp.temperature_c}℃ / ${inp.humidity_pct}%`],
+      ["풍속 / 강수 / 적설", `${inp.wind_mps} m/s / ${inp.rainfall_mm} mm / ${inp.snowfall_cm} cm`],
+      ["공휴일", inp.holiday ? "예" : "아니오"],
+      ["당시 처리 시간", rec.latency_ms != null ? fmt(rec.latency_ms) + " ms" : "-"],
+    ];
+    out.innerHTML = `<p class="hint">HTTP 200 · DynamoDB에서 읽은 기록 (${fmt(r.ms)} ms)</p>
+      <table class="record"><tbody>${rows.map(([k, v]) => `<tr><th scope="row">${esc(k)}</th><td>${esc(v ?? "-")}</td></tr>`).join("")}</tbody></table>`;
+  }
+})();
+</script>
+</body>
+</html>
