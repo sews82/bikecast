@@ -19,6 +19,10 @@ API Gateway + Lambda가 입력 검증·저장·조회·로그를 맡고, S3 정�
 
 자세한 구성과 IAM 권한: `docs/architecture.md`
 
+**웹 화면:** http://bikecast-web-525666469086-ap-northeast-2.s3-website.ap-northeast-2.amazonaws.com
+(비용 때문에 평소에는 SageMaker Endpoint를 꺼 두어 예측은 503 안내가 나오고, 저장된 기록 조회는 됩니다.
+예: 요청 ID `req-0001`. 예측 시연은 백업 영상과 `docs/evidence` 참고)
+
 ## 결과 요약
 
 | 항목 | 결과 |
