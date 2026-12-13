@@ -17,3 +17,6 @@ venv/
 .vscode/
 .idea/
 .ipynb_checkpoints/
+
+# 제출용 묶음 (영상 포함, GitHub에 올리지 않음)
+최종제출/

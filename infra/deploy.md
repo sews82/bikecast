@@ -1,99 +1,83 @@
-# 배포와 삭제 절차 (경로 A: SageMaker)
+# 배포와 삭제 절차 (경로 A: SageMaker, AWS CloudShell 기준)
 
-`<...>`는 본인 값으로 바꿉니다. 리전 예시는 `ap-northeast-2`(서울)입니다.
-각 단계는 AWS 공식 문서와 대조해 확인한 뒤 실행하세요.
+모든 명령은 AWS 콘솔의 **CloudShell**(서울 리전 `ap-northeast-2`)에서 실행합니다.
+스크립트가 만든 버킷·역할·API 주소는 `~/bikecast/.bikecast.env`에 기록되고, 다음 스크립트가 이어서 읽습니다.
+스크립트는 여러 번 실행해도 됩니다(이미 있는 자원은 건너뛰거나 갱신).
 
 > **비용 주의:** SageMaker 실시간 Endpoint는 요청이 없어도 켜져 있는 동안 시간당 과금됩니다.
-> 시험·시연할 때만 만들고, 끝나면 바로 7단계로 삭제하세요.
+> 시험·시연할 때만 만들고, 끝나면 바로 6단계로 삭제하세요.
 
-## 0. 권한·할당량 먼저 확인 (1주차)
+## 0. 준비
 
-- SageMaker 콘솔이 열리는지, 내 계정에 `iam:PassRole`(SageMaker 실행 역할을 넘겨줄 권한)이 있는지 확인
-- Service Quotas → Amazon SageMaker에서 `ml.m5.large for training job usage`, `ml.m5.large for endpoint usage` 값이 1 이상인지 확인
-- 막혀 있으면 화면을 캡처해 `docs/evidence/`에 저장하고 교수님과 대체 경로를 확정 (안내서 6.1절)
-
-## 1. 로컬 시험
+1. 저장소를 ZIP으로 묶어 CloudShell에 업로드(작업 → 파일 업로드) → `unzip -o <파일> && cd bikecast`
+2. 데이터 `data/SeoulBikeData.csv`를 함께 올립니다(Git에는 없음).
+3. CloudShell은 세션이 새로 시작되면 `pip`로 설치한 패키지가 사라집니다. 그때는 다시 설치합니다.
 
 ```bash
-pip install scikit-learn pandas joblib pytest
-pytest -q                                                    # 검증·핸들러·추론 함수 시험
-python model/train.py --csv data/SeoulBikeData.csv          # 로컬 학습으로 MAE 미리 확인
+pip3 install --no-cache-dir -q -r sagemaker/requirements.txt    # sagemaker>=2.200,<3
+(cd ~ && python3 -c "import sagemaker; print(sagemaker.__version__)")
 ```
 
-## 2. S3 버킷과 SageMaker 실행 역할
+## 1. S3 버킷, SageMaker 실행 역할, 학습 작업
 
 ```bash
-aws s3 mb s3://<BUCKET_NAME>
-aws s3api put-bucket-versioning --bucket <BUCKET_NAME> --versioning-configuration Status=Enabled
-
-aws iam create-role --role-name bikecast-sagemaker-role \
-  --assume-role-policy-document file://infra/sagemaker-trust-policy.json
-aws iam put-role-policy --role-name bikecast-sagemaker-role --policy-name bikecast-sagemaker \
-  --policy-document file://infra/sagemaker-role-policy.json
+bash cloudshell/setup_and_train.sh
 ```
 
-교육 계정에 이미 SageMaker 실행 역할(예: LabRole)이 주어져 있다면 그 ARN을 써도 됩니다.
+- 버킷 `bikecast-<계정>-<리전>`(버전 관리 켬), 역할 `bikecast-sagemaker-role`(`infra/sagemaker-*.json`)을 만들고
+  학습 작업만 실행합니다(`--skip-deploy`, Endpoint 비용 없음).
+- 결과: 모델 아티팩트 S3 URI, `model_version`, MAE → `model/metrics.json`
 
-## 3. 학습 작업 → 실시간 Endpoint 배포
+## 2. API: DynamoDB, Lambda, API Gateway
 
 ```bash
-pip install -r sagemaker/requirements.txt
-python sagemaker/train_and_deploy.py \
-  --bucket <BUCKET_NAME> \
-  --role-arn arn:aws:iam::<ACCOUNT_ID>:role/bikecast-sagemaker-role \
-  --csv data/SeoulBikeData.csv
+bash cloudshell/setup_api.sh
 ```
 
-- 학습 작업 로그, 모델 아티팩트 S3 URI, `model_version`, MAE가 출력되고 `model/metrics.json`에 저장됩니다.
-- 학습만 먼저 해 보려면 `--skip-deploy`를 붙입니다(Endpoint 비용 없음).
+- DynamoDB `bike_predictions`(온디맨드), Lambda 실행 역할 `bikecast-lambda-role`(`infra/lambda-*.json`),
+  Lambda `bikecast-api`(Python 3.12, `handler.lambda_handler`, 환경변수 `ENDPOINT_NAME`, `TABLE_NAME`),
+  HTTP API `bikecast-api`의 `POST /predict`와 호출 권한을 만듭니다.
 
-Endpoint를 직접 호출해 확인:
+## 3. 조회 경로와 CORS
 
 ```bash
-python sagemaker/invoke_endpoint.py --endpoint-name bikecast-endpoint
+bash cloudshell/setup_ui.sh
 ```
 
-## 4. DynamoDB 테이블
+- Lambda 코드 갱신, `GET /predictions/{request_id}` 경로와 호출 권한, CORS(GET·POST 허용)를 설정합니다.
+
+## 4. 웹 화면 (S3 정적 웹사이트)
 
 ```bash
-aws dynamodb create-table --table-name bike_predictions \
-  --attribute-definitions AttributeName=request_id,AttributeType=S \
-  --key-schema AttributeName=request_id,KeyType=HASH \
-  --billing-mode PAY_PER_REQUEST
+bash cloudshell/setup_web.sh
 ```
 
-## 5. Lambda 함수 (콘솔 기준)
+- 웹 전용 버킷 `bikecast-web-<계정>-<리전>`에 API 주소를 넣은 `index.html`을 올리고, 이 버킷만 읽기 공개합니다.
+- 출력된 `http://…s3-website.<리전>.amazonaws.com` 주소로 엽니다. PC 파일(`file://`)로 열면 CORS에서 거부됩니다.
 
-1. 실행 역할 생성: 신뢰 주체 `lambda.amazonaws.com`, 정책은 `infra/lambda-policy.json`
-2. `app/` 폴더 안의 `handler.py`, `validation.py`를 ZIP으로 묶기 (boto3는 런타임에 포함돼 있어 추가 설치 없음)
-3. 함수 생성 → Python 3.12 → ZIP 업로드 → 핸들러 `handler.lambda_handler`
-4. 환경변수: `ENDPOINT_NAME=bikecast-endpoint`, `TABLE_NAME=bike_predictions`
-5. 제한 시간: 30초
-
-## 6. API Gateway
-
-1. REST API 또는 HTTP API 생성 → `/predict` `POST`
-2. 통합: Lambda 프록시 → `bikecast` 함수 → 배포
-3. 시험:
+## 5. Endpoint 배포와 시험
 
 ```bash
-curl -s -X POST "<API_URL>/predict" -H "Content-Type: application/json" -d @tests/events/ok_body.json
-curl -s -X POST "<API_URL>/predict" -H "Content-Type: application/json" -d @tests/events/bad_body.json
+source .bikecast.env
+python3 sagemaker/deploy_endpoint.py --bucket "$BUCKET" --role-arn "$ROLE_ARN"   # 최신 model.tar.gz 배포, 약 8분
+aws sagemaker describe-endpoint --endpoint-name bikecast-endpoint --query EndpointStatus --output text   # InService
+bash cloudshell/test_api.sh
 ```
 
-증거(캡처) → `docs/evidence/`: 학습 작업 상태·로그, 모델 S3 URI, 실행 역할 ARN, Endpoint `InService` 화면,
-200·400 응답, DynamoDB 항목, CloudWatch 로그(`/aws/lambda/...`, `/aws/sagemaker/Endpoints/...`).
+`test_api.sh`가 확인하는 것: 정상 요청 200(Endpoint 꺼져 있으면 503), 입력 오류 400, DynamoDB 저장,
+조회 200, 없는 ID 404, CORS 사전 요청, CloudWatch 로그. 캡처는 `docs/evidence/`에 저장합니다.
 
-## 7. 삭제 (시연 직후 Endpoint부터)
+## 6. 삭제 (시연 직후 Endpoint부터)
 
 ```bash
-python sagemaker/cleanup.py --endpoint-name bikecast-endpoint   # Endpoint → Endpoint Config → Model
+python3 sagemaker/cleanup.py                                   # Endpoint → Endpoint Config → Model
+aws sagemaker list-endpoints --query "length(Endpoints)"       # 0이면 과금 중지
 ```
 
 프로젝트 종료 후 나머지:
-1. API Gateway API, Lambda 함수 삭제
-2. `aws dynamodb delete-table --table-name bike_predictions`
-3. S3 객체(모든 버전)와 버킷 삭제
-4. CloudWatch 로그 그룹(`/aws/lambda/bikecast*`, `/aws/sagemaker/*`), IAM 역할 삭제
 
-SageMaker 콘솔 Endpoints 목록이 비어 있는 화면을 삭제 증거로 남깁니다.
+1. API Gateway `bikecast-api`, Lambda `bikecast-api` 삭제
+2. `aws dynamodb delete-table --table-name bike_predictions`
+3. 웹 버킷 삭제: `aws s3 rb "s3://$WEB_BUCKET" --force`
+4. 모델·데이터 버킷의 객체(모든 버전)와 버킷 삭제
+5. CloudWatch 로그 그룹(`/aws/lambda/bikecast*`, `/aws/sagemaker/*`), IAM 역할 2개 삭제
